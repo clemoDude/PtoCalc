@@ -23,6 +23,8 @@ import {
 } from "./lib/pto";
 
 const LOCAL_STORAGE_KEY = "ptocalc_state_v1";
+const THEME_KEY = "ptocalc_theme";
+const DARK_MODE_QUERY = "(prefers-color-scheme: dark)";
 
 interface PTOFormState {
   name: string;
@@ -41,6 +43,21 @@ interface TimeOffFormState {
   pto_type: string;
   reason: string;
 }
+
+type ProjectionColumnKey = "weekNumber" | "weekStart" | "weekEnd" | "accrued" | "used" | "rolloverTrim" | "balanceHours" | "balanceDays";
+
+const PROJECTION_COLUMN_OPTIONS: Array<{ key: ProjectionColumnKey; label: string }> = [
+  { key: "weekNumber", label: "Week #" },
+  { key: "weekStart", label: "Week Start" },
+  { key: "weekEnd", label: "Week End" },
+  { key: "accrued", label: "Accrued (hrs)" },
+  { key: "used", label: "Used (hrs)" },
+  { key: "rolloverTrim", label: "Rollover Trim (hrs)" },
+  { key: "balanceHours", label: "Balance (hrs)" },
+  { key: "balanceDays", label: "Balance (days)" },
+];
+
+const DEFAULT_PROJECTION_COLUMNS: ProjectionColumnKey[] = ["weekStart", "weekEnd", "balanceHours"];
 
 function buildDefaultPtoForm(): PTOFormState {
   return {
@@ -252,6 +269,38 @@ function DetailTable({ rows }: { rows: EntryDetailRow[] }) {
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<"light" | "dark" | null>(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_KEY);
+      return saved === "dark" || saved === "light" ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia(DARK_MODE_QUERY).matches);
+  const darkMode = theme === null ? systemDark : theme === "dark";
+
+  useEffect(() => {
+    const query = window.matchMedia(DARK_MODE_QUERY);
+    const sync = () => setSystemDark(query.matches);
+    query.addEventListener("change", sync);
+    sync();
+    return () => query.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? "dark" : "light";
+  }, [darkMode]);
+
+  function toggleTheme() {
+    const next = darkMode ? "light" : "dark";
+    setTheme(next);
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // The selected theme still applies for this session.
+    }
+  }
   const [appState, setAppState] = useState<AppStateShape>(() => loadInitialAppState());
   const initialState = appState;
   const [ptoEditSelection, setPtoEditSelection] = useState<string>("Add new PTO type");
@@ -264,6 +313,7 @@ export default function App() {
   const [newHolidayLabel, setNewHolidayLabel] = useState("");
   const [newHolidayDate, setNewHolidayDate] = useState(initialState.startDate);
   const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  const [visibleProjectionColumns, setVisibleProjectionColumns] = useState<ProjectionColumnKey[]>(DEFAULT_PROJECTION_COLUMNS);
   const importInputId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -272,6 +322,7 @@ export default function App() {
   const holidayOptions = combinedHolidayOptions(appState.startDate, appState.weeksToProject, appState.customHolidays);
   const projection = projectBalances(appState);
   const finalProjectionRow = projection.rows.length > 0 ? projection.rows[projection.rows.length - 1] : null;
+  const visibleProjectionColumnSet = new Set(visibleProjectionColumns);
 
   const timeOffPreview = (() => {
     if (!timeOffForm.pto_type) {
@@ -345,6 +396,25 @@ export default function App() {
 
   function updateState(updater: (current: AppStateShape) => AppStateShape) {
     setAppState((current) => updater(current));
+  }
+
+  function updateWeeksToProject(value: number) {
+    if (Number.isNaN(value)) {
+      return;
+    }
+    const normalized = Math.max(4, Math.min(104, value));
+    updateState((current) => ({ ...current, weeksToProject: normalized }));
+  }
+
+  function toggleProjectionColumn(column: ProjectionColumnKey, checked: boolean) {
+    setVisibleProjectionColumns((current) => {
+      if (checked) {
+        return current.includes(column)
+          ? current
+          : PROJECTION_COLUMN_OPTIONS.map((option) => option.key).filter((key) => key === column || current.includes(key));
+      }
+      return current.filter((key) => key !== column);
+    });
   }
 
   function showMessage(message: string) {
@@ -583,10 +653,6 @@ export default function App() {
           <h1>PTO Planner</h1>
           <p className="hero-copy">Track weekly PTO balances with your real work schedule, holidays, caps, rollover rules, and planned time off.</p>
         </div>
-        <div className="hero-actions">
-          <button className="secondary-button" onClick={handleExportJson}>Export JSON</button>
-          <button className="secondary-button" onClick={handleExportCsv} disabled={projection.rows.length === 0}>Export CSV</button>
-        </div>
       </header>
 
       {flashMessage && <div className="flash-message">{flashMessage}</div>}
@@ -595,6 +661,9 @@ export default function App() {
         <aside className="sidebar-column">
           <Section title="Settings" defaultOpen>
             <div className="field-grid">
+              <label>
+                <input type="checkbox" role="switch" checked={darkMode} onChange={toggleTheme} /> Dark mode
+              </label>
               <label className="field">
                 <span>Projection start date</span>
                 <input
@@ -614,18 +683,18 @@ export default function App() {
                   onChange={(event) => updateState((current) => ({ ...current, ptoDayHours: Number(event.target.value) }))}
                 />
               </label>
-              <label className="field">
-                <span>Weeks to project</span>
-                <input
-                  type="range"
-                  min="4"
-                  max="104"
-                  step="4"
-                  value={appState.weeksToProject}
-                  onChange={(event) => updateState((current) => ({ ...current, weeksToProject: Number(event.target.value) }))}
-                />
-                <strong>{appState.weeksToProject} weeks</strong>
-              </label>
+                <label className="field">
+                  <span>Weeks to project</span>
+                  <input
+                    type="range"
+                    min="4"
+                    max="104"
+                    step="4"
+                    value={appState.weeksToProject}
+                    onChange={(event) => updateWeeksToProject(Number(event.target.value))}
+                  />
+                  <strong>{appState.weeksToProject} weeks</strong>
+                </label>
             </div>
           </Section>
 
@@ -727,10 +796,11 @@ export default function App() {
           </Section>
 
           <Section title="Import / Export">
-            <p className="inline-note">Data is auto-saved in this browser. Export is still recommended if you want a backup or need to move your data to another browser or device.</p>
+            <p className="inline-note">Your plan saves automatically in this browser. A backup lets you restore it on another device.</p>
             <div className="button-row">
-              <button className="secondary-button" onClick={handleExportJson}>Export all data</button>
-              <label className="secondary-button file-label" htmlFor={importInputId}>Import saved data</label>
+              <button className="secondary-button" onClick={handleExportJson}>Back up plan</button>
+              <label className="secondary-button file-label" htmlFor={importInputId}>Restore from backup</label>
+              <button className="secondary-button" onClick={handleExportCsv} disabled={projection.rows.length === 0}>Download weekly projection (CSV)</button>
               <button className="danger-button" onClick={handleClearSavedBrowserData}>Clear saved browser data</button>
               <input
                 id={importInputId}
@@ -772,7 +842,7 @@ export default function App() {
                   <input
                     type="number"
                     min="0"
-                    step="0.25"
+                    step="any"
                     value={ptoForm.current_balance}
                     onChange={(event) => setPtoForm((current) => ({ ...current, current_balance: Number(event.target.value) }))}
                   />
@@ -792,7 +862,7 @@ export default function App() {
                   <input
                     type="number"
                     min="0"
-                    step="0.25"
+                    step="any"
                     value={ptoForm.accrual_amount}
                     onChange={(event) => setPtoForm((current) => ({ ...current, accrual_amount: Number(event.target.value) }))}
                   />
@@ -1025,7 +1095,34 @@ export default function App() {
                   </div>
                 )}
 
-                <p className="inline-note">Balances in {appState.weeksToProject} weeks given planned PTO.</p>
+                <div className="subsection">
+                  <div className="field-grid">
+                    <label className="field">
+                      <span>Weeks to project</span>
+                      <input
+                        type="range"
+                        min="4"
+                        max="104"
+                        step="4"
+                        value={appState.weeksToProject}
+                        onChange={(event) => updateWeeksToProject(Number(event.target.value))}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Weeks to project value</span>
+                      <input
+                        type="number"
+                        min="4"
+                        max="104"
+                        step="1"
+                        value={appState.weeksToProject}
+                        onChange={(event) => updateWeeksToProject(Number(event.target.value))}
+                      />
+                    </label>
+                  </div>
+                  <p className="inline-note">Balances in {appState.weeksToProject} weeks given planned PTO.</p>
+                </div>
+
                 <div className="metric-grid">
                   {finalProjectionRow &&
                     appState.ptoTypes.map((item) => (
@@ -1040,51 +1137,81 @@ export default function App() {
 
                 <ProjectionChart rows={projection.rows} names={appState.ptoTypes.map((item) => item.name)} />
 
+                <div style={{ marginBottom: "0.5rem" }}>
+                  <details style={{ display: "inline-block" }}>
+                    <summary>Modify Columns</summary>
+                    <div className="section-body">
+                      {PROJECTION_COLUMN_OPTIONS.map((option) => (
+                        <label className="holiday-item" key={option.key}>
+                          <span className="holiday-main">
+                            <input
+                              type="checkbox"
+                              checked={visibleProjectionColumnSet.has(option.key)}
+                              onChange={(event) => toggleProjectionColumn(option.key, event.target.checked)}
+                            />
+                            <span>{option.label}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </details>
+                </div>
+
                 <div className="table-wrap">
                   <table className="data-table projection-table">
                     <thead>
                       <tr>
-                        <th>Week #</th>
-                        <th>Week Start</th>
-                        <th>Week End</th>
-                        {appState.ptoTypes.map((item) => (
-                          <th key={`${item.name}-accrued`}>{item.name} Accrued (hrs)</th>
-                        ))}
-                        {appState.ptoTypes.map((item) => (
-                          <th key={`${item.name}-used`}>{item.name} Used (hrs)</th>
-                        ))}
-                        {appState.ptoTypes.map((item) => (
-                          <th key={`${item.name}-trim`}>{item.name} Rollover Trim (hrs)</th>
-                        ))}
-                        {appState.ptoTypes.map((item) => (
-                          <th key={`${item.name}-bal`}>{item.name} Balance (hrs)</th>
-                        ))}
-                        {appState.ptoTypes.map((item) => (
-                          <th key={`${item.name}-days`}>{item.name} Balance (days)</th>
-                        ))}
+                        {visibleProjectionColumnSet.has("weekNumber") && <th>Week #</th>}
+                        {visibleProjectionColumnSet.has("weekStart") && <th>Week Start</th>}
+                        {visibleProjectionColumnSet.has("weekEnd") && <th>Week End</th>}
+                        {visibleProjectionColumnSet.has("accrued") &&
+                          appState.ptoTypes.map((item) => (
+                            <th key={`${item.name}-accrued`}>{item.name} Accrued (hrs)</th>
+                          ))}
+                        {visibleProjectionColumnSet.has("used") &&
+                          appState.ptoTypes.map((item) => (
+                            <th key={`${item.name}-used`}>{item.name} Used (hrs)</th>
+                          ))}
+                        {visibleProjectionColumnSet.has("rolloverTrim") &&
+                          appState.ptoTypes.map((item) => (
+                            <th key={`${item.name}-trim`}>{item.name} Rollover Trim (hrs)</th>
+                          ))}
+                        {visibleProjectionColumnSet.has("balanceHours") &&
+                          appState.ptoTypes.map((item) => (
+                            <th key={`${item.name}-bal`}>{item.name} Balance (hrs)</th>
+                          ))}
+                        {visibleProjectionColumnSet.has("balanceDays") &&
+                          appState.ptoTypes.map((item) => (
+                            <th key={`${item.name}-days`}>{item.name} Balance (days)</th>
+                          ))}
                       </tr>
                     </thead>
                     <tbody>
                       {projection.rows.map((row) => (
                         <tr key={row.weekStart}>
-                          <td>{row.weekNumber}</td>
-                          <td>{row.weekStart}</td>
-                          <td>{row.weekEnd}</td>
-                          {appState.ptoTypes.map((item) => (
-                            <td key={`${row.weekStart}-${item.name}-accrued`}>{row.accrued[item.name].toFixed(2)}</td>
-                          ))}
-                          {appState.ptoTypes.map((item) => (
-                            <td key={`${row.weekStart}-${item.name}-used`}>{row.used[item.name].toFixed(2)}</td>
-                          ))}
-                          {appState.ptoTypes.map((item) => (
-                            <td key={`${row.weekStart}-${item.name}-trim`}>{row.rolloverTrim[item.name].toFixed(2)}</td>
-                          ))}
-                          {appState.ptoTypes.map((item) => (
-                            <td key={`${row.weekStart}-${item.name}-balance`}>{row.balances[item.name].toFixed(2)}</td>
-                          ))}
-                          {appState.ptoTypes.map((item) => (
-                            <td key={`${row.weekStart}-${item.name}-days`}>{row.days[item.name].toFixed(2)}</td>
-                          ))}
+                          {visibleProjectionColumnSet.has("weekNumber") && <td>{row.weekNumber}</td>}
+                          {visibleProjectionColumnSet.has("weekStart") && <td>{row.weekStart}</td>}
+                          {visibleProjectionColumnSet.has("weekEnd") && <td>{row.weekEnd}</td>}
+                          {visibleProjectionColumnSet.has("accrued") &&
+                            appState.ptoTypes.map((item) => (
+                              <td key={`${row.weekStart}-${item.name}-accrued`}>{row.accrued[item.name].toFixed(2)}</td>
+                            ))}
+                          {visibleProjectionColumnSet.has("used") &&
+                            appState.ptoTypes.map((item) => (
+                              <td key={`${row.weekStart}-${item.name}-used`}>{row.used[item.name].toFixed(2)}</td>
+                            ))}
+                          {visibleProjectionColumnSet.has("rolloverTrim") &&
+                            appState.ptoTypes.map((item) => (
+                              <td key={`${row.weekStart}-${item.name}-trim`}>{row.rolloverTrim[item.name].toFixed(2)}</td>
+                            ))}
+                          {visibleProjectionColumnSet.has("balanceHours") &&
+                            appState.ptoTypes.map((item) => (
+                              <td key={`${row.weekStart}-${item.name}-balance`}>{row.balances[item.name].toFixed(2)}</td>
+                            ))}
+                          {visibleProjectionColumnSet.has("balanceDays") &&
+                            appState.ptoTypes.map((item) => (
+                              <td key={`${row.weekStart}-${item.name}-days`}>{row.days[item.name].toFixed(2)}</td>
+                            ))}
                         </tr>
                       ))}
                     </tbody>
@@ -1111,6 +1238,8 @@ export default function App() {
     </div>
   );
 }
+
+
 
 
 
